@@ -44,11 +44,11 @@ output "s3_system_bucket" {
   value       = module.storage.system_bucket_name
 }
 
-# ---------------- Per-tenant storage (FR10/FR11 · AC6) ----------------
-# Registry pointers (FR2) for every provisioned tenant, keyed by tenant_id. Phase 2
-# (Design A, FR19) writes these onto the registry row; Phase 1 exposes them so the
-# app / registry can be populated against a known contract. Empty until var.tenants
-# is populated (Phase 2 pilot cutover).
+# ---------------- Per-tenant provisioning (FR18/FR19 · AC9) ----------------
+# Registry pointers (FR2) for every provisioned tenant, keyed by tenant_id — the
+# same values modules/tenant writes onto the Tenant Registry row (Design A) when the
+# tenant's data_plane = "dedicated". References only: no output carries a password
+# or key material (FR5). Empty while var.tenants is empty.
 
 output "tenant_bucket_refs" {
   description = "Map tenant_id -> per-tenant bucket name (registry `bucket_ref`, FR2)."
@@ -61,8 +61,23 @@ output "tenant_credential_refs" {
 }
 
 output "tenant_kms_key_refs" {
-  description = "Map tenant_id -> CMK ARN encrypting that tenant's bucket (registry `kms_key_ref`, FR2/FR5 — a reference, never key material). Per-tenant key when supplied via var.tenant_kms_key_arns, else the shared platform CMK (FR18/Phase-2 makes it per-tenant by construction)."
+  description = "Map tenant_id -> the tenant's OWN CMK ARN, created by modules/tenant (registry `kms_key_ref`, FR2/FR5/FR18 — a reference, never key material)."
   value       = { for id, m in module.tenant : id => m.kms_key_ref }
+}
+
+output "tenant_database_refs" {
+  description = "Map tenant_id -> registry `database_ref` { host, dbName, secretRef } (FR2/FR7). secretRef is the Secrets Manager ARN of the runtime credential, never the password."
+  value       = { for id, m in module.tenant : id => m.database_ref }
+}
+
+output "tenant_db_owner_secret_refs" {
+  description = "Map tenant_id -> Secrets Manager ARN of the database-owner (migration) credential. Operator/migration use only (AXI-1303 / Prisma migrate)."
+  value       = { for id, m in module.tenant : id => m.db_owner_secret_ref }
+}
+
+output "tenant_registry_rows" {
+  description = "Map tenant_id -> the Terraform-owned Tenant Registry row fields written to the control plane (status is server-owned)."
+  value       = { for id, m in module.tenant : id => m.registry_row }
 }
 
 output "ssm_parameter_prefix" {

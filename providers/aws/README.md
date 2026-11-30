@@ -482,6 +482,13 @@ Postgres data and S3 objects are unaffected because they live in Neon/S3, not on
 
 Update `lightsail_bundle_id` in tfvars (e.g., `medium_3_0` for 4 GB / 2 vCPU at $24/mo, or `large_3_0` for 8 GB / 2 vCPU at $44/mo in eu-west-3) and run `make apply`. Lightsail rebuilds the instance — **expect ~2 min downtime** and re-run cloud-init from scratch. Run `aws lightsail get-bundles --region <region>` to see what's available before changing.
 
+### Provision a tenant (FR18/FR19 · AXI-1301)
+
+Per-tenant CMK + bucket + database on the shared RDS instance + IAM role + Tenant
+Registry row, in one apply (Design A). Declared in `var.tenants`; never applied by
+an agent. Design, the apply-in-staging checklist and rollback/offboarding:
+[docs/tenant-provisioning.md](docs/tenant-provisioning.md).
+
 ### Alarms (FR12 / AC12)
 
 `module.alerting` (`modules/alerting`) wires actionable alarms for whatever this env

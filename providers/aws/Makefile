@@ -1,4 +1,4 @@
-.PHONY: bootstrap init plan apply destroy fmt validate output ssh \
+.PHONY: bootstrap init plan apply destroy fmt validate tf-test output ssh \
         power-status power-up power-down data-status data-down data-up \
         down up status turn-on
 
@@ -43,6 +43,14 @@ fmt:
 
 validate:
 	terraform validate
+
+# AXI-1301: offline `terraform test` (mock providers, plan only — never applies)
+# for the tenant module and the root tenant wiring. Needs Terraform >= 1.9.
+tf-test:
+# Test files live in tftests/ (not the default tests/) so the 1.7-pinned
+# terraform-cd `init` never parses them.
+	cd modules/tenant && terraform init -backend=false -input=false -test-directory=tftests >/dev/null && terraform test -test-directory=tftests
+	terraform init -backend=false -input=false -test-directory=tftests >/dev/null && terraform test -test-directory=tftests
 
 # --- Cost power controls (ENV=production required for prod) --------------------
 # Compute on/off (safe, daily). Never touches storage. See docs/power-runbook.md.

@@ -14,5 +14,16 @@ terraform {
       source  = "hashicorp/random"
       version = "~> 3.6"
     }
+    # AXI-1301 (modules/tenant): per-tenant database + roles on the shared RDS
+    # instance, and the Tenant Registry row via the control-plane API (Design A).
+    # Neither is contacted while var.tenants is empty.
+    postgresql = {
+      source  = "cyrilgdn/postgresql"
+      version = "~> 1.25"
+    }
+    restapi = {
+      source  = "Mastercard/restapi"
+      version = "~> 2.0"
+    }
   }
 }

@@ -21,33 +21,91 @@ variable "aws_region" {
 
 variable "tenants" {
   description = <<-EOT
-    Tenants to provision a per-tenant bucket + IAM role for (FR10/FR11 via
-    modules/tenant). Each object: `tenant_id` (Tenant Registry tenant_id, FR2 —
-    lowercase S3-safe) and optional `residency` (region, NFR1; empty = provider
-    region). Default empty: Phase 1 ships the mechanism and removes the shared
-    all-tenant grant, while the MIPP pilot tenant
-    (`f371ce3f-86ca-40de-9242-5b2aeed7d068`) is added here when Phase 2's registry
-    / migration is ready to repoint the app at its dedicated bucket (Design A).
+    Tenants to provision with modules/tenant (FR18/FR19 · AC9): per-tenant CMK,
+    bucket, database on the shared RDS instance, IAM role, and the Tenant Registry
+    row (Design A). Each object:
+      tenant_id       — Tenant Registry tenant_id (FR2), lowercase alnum/hyphen.
+      data_plane      — REQUIRED, "dedicated" | "shared": whether the registry row
+                        publishes the data-plane pointers (the per-tenant cutover
+                        switch — see modules/tenant variable `data_plane`). A tenant
+                        live on the shared data-plane DB today (MIPP) is declared
+                        "shared" until its carve-out flips it.
+      organization_id — owner-of-record org (control-plane FK, FR24); "" = tenant_id.
+      display_name    — registry display name; "" = tenant_id.
+      contract_ref    — FR18 contract reference; "" = null.
+      residency       — region (NFR1); "" = provider region. A different region is
+                        refused (needs a regional instance, §9.4).
+    Default empty: no tenant is provisioned until a reviewed tfvars change adds one
+    (the merge is the consent gate, §13.7). The MIPP pilot tenant is
+    `f371ce3f-86ca-40de-9242-5b2aeed7d068`.
   EOT
   type = list(object({
-    tenant_id = string
-    residency = optional(string, "")
+    tenant_id       = string
+    data_plane      = string
+    organization_id = optional(string, "")
+    display_name    = optional(string, "")
+    contract_ref    = optional(string, "")
+    residency       = optional(string, "")
   }))
   default = []
+
+  validation {
+    condition     = alltrue([for t in var.tenants : contains(["dedicated", "shared"], t.data_plane)])
+    error_message = "Every tenant's data_plane must be \"dedicated\" or \"shared\"."
+  }
+  validation {
+    condition     = length(var.tenants) == length(distinct([for t in var.tenants : t.tenant_id]))
+    error_message = "tenant_id values in var.tenants must be unique."
+  }
 }
 
 variable "tenant_kms_key_arns" {
   description = <<-EOT
-    AXI-1297 · FR5/NFR2 — optional map tenant_id -> per-tenant CMK ARN. When a
-    tenant_id is present here, that per-tenant key encrypts the tenant's bucket
-    (NFR2 per-tenant-key posture) and the registry `kms_key_ref` records its ARN;
-    a tenant absent here falls back to the shared platform CMK (bucket-scoped
-    isolation still holds). This is the REFERENCE seam only — the key itself is
-    created elsewhere. Per-tenant CMK *creation* inside modules/tenant is
-    FR18/Phase-2 (AXI-1292); once that lands this variable becomes redundant.
+    DEPRECATED (AXI-1301) — kept declared only so an old tfvars/TF_VAR does not
+    break `terraform plan` with an "undeclared variable" error; it must stay empty.
+    AXI-1297's per-tenant CMK REFERENCE seam is superseded: modules/tenant now
+    CREATES each tenant's own CMK (FR18, Phase 1 debt #2) and there is no
+    shared-CMK fallback for a provisioned tenant any more. A non-empty value is
+    refused rather than silently ignored.
   EOT
   type        = map(string)
   default     = {}
+
+  validation {
+    condition     = length(var.tenant_kms_key_arns) == 0
+    error_message = "tenant_kms_key_arns is no longer supported: modules/tenant creates each tenant's own CMK (AXI-1301, FR18). Remove the value."
+  }
+}
+
+variable "control_plane_registry_url" {
+  description = <<-EOT
+    Base URL of the control plane's provisioner API that modules/tenant upserts the
+    Tenant Registry row through (Design A, FR19) — e.g. an SSM port-forward to the
+    control-plane service (it is not internet-exposed). Required only when
+    var.tenants is non-empty (plan-time precondition). Contract:
+    docs/tenant-provisioning.md § Control-plane contract.
+  EOT
+  type        = string
+  default     = ""
+}
+
+variable "control_plane_provisioner_token" {
+  description = "Bearer credential for the control plane's provisioner API (registry upsert only). Supply as TF_VAR_control_plane_provisioner_token at apply time; never commit it. Required only when var.tenants is non-empty."
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
+variable "tenant_db_admin_host" {
+  description = "Override host the postgresql provider uses to reach the SHARED RDS instance for tenant database provisioning (e.g. 127.0.0.1 behind an SSM port-forward). Empty = the RDS private endpoint. Only used when var.tenants is non-empty."
+  type        = string
+  default     = ""
+}
+
+variable "tenant_db_admin_port" {
+  description = "Override port for tenant_db_admin_host (e.g. the local end of an SSM port-forward). 0 = the RDS port."
+  type        = number
+  default     = 0
 }
 
 variable "shared_state_bucket" {

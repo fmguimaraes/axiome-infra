@@ -57,32 +57,39 @@ module "storage" {
   tags                 = local.base_tags
 }
 
-# ---------------- Tenant storage isolation (FR10/FR11/NFR1 · AC1/AC6) ----------------
-# Bucket-per-tenant + a per-tenant IAM role scoped to only that bucket + KMS key.
-# One module instance per tenant (Factory over the tenant set). The bucket name and
-# role ARN are the Tenant Registry's `bucket_ref` / `credential_ref` (FR2); the role
-# is what AXI-1299 assumes for per-job, tenant-scoped credentials (FR12). Default is
-# an empty tenant set — the MIPP pilot tenant is added when Phase 2's registry /
-# migration (FR14/FR17, Design A) is ready to point the app at the new bucket; the
-# reusable mechanism (this module + the removed all-tenant grant) ships in Phase 1.
+# ---------------- Tenant provisioning (FR18/FR19 · AC9; FR7/FR10/FR11/NFR1/NFR2) ----------------
+# One module instance per declared tenant (Factory over var.tenants): per-tenant
+# CMK, bucket, database on the SHARED RDS instance (+ owner/app roles, credentials
+# in Secrets Manager), least-privilege IAM role, and the Tenant Registry row as a
+# Terraform resource written LAST in the same apply (Design A — no orphan
+# data-plane window). See docs/tenant-provisioning.md for the design, the
+# apply-in-staging checklist and the rollback/offboarding path.
+#
+# Default is an EMPTY tenant set: with var.tenants = [] this block plans zero
+# resources and the postgresql/restapi providers below are never contacted, so the
+# current production solution is unaffected (NFR6/AC15). A tenant is added by a
+# reviewed, merged tfvars change — the merge is the consent gate (§13.7).
+#
+# AXI-1301 closes the AXI-1297 TODO(FR18): every provisioned tenant gets its OWN
+# CMK by construction; the former `try(var.tenant_kms_key_arns[..], shared CMK)`
+# fallback is gone (Phase 1 debt #2).
 module "tenant" {
   source   = "./modules/tenant"
   for_each = { for t in var.tenants : t.tenant_id => t }
 
-  naming_prefix = local.naming_prefix
-  tenant_id     = each.value.tenant_id
+  naming_prefix   = local.naming_prefix
+  tenant_id       = each.value.tenant_id
+  organization_id = each.value.organization_id
+  display_name    = each.value.display_name
+  contract_ref    = each.value.contract_ref
+  residency       = each.value.residency
+  data_plane      = each.value.data_plane
 
-  # AXI-1297 · FR5/NFR2 — per-tenant data-key REFERENCE seam. A per-tenant CMK ARN
-  # supplied in var.tenant_kms_key_arns (keyed by tenant_id) realizes NFR2's
-  # per-tenant-key posture; absent one, the tenant bucket falls back to the SHARED
-  # platform CMK (module.kms.key_arn) — bucket-scoped S3 isolation still holds, but
-  # the key is not yet tenant-unique.
-  # TODO(FR18/AXI-1292 — Phase 2): create a real per-tenant CMK inside modules/tenant
-  # (aws_kms_key + alias, rotation enabled) so every tenant added to var.tenants gets
-  # a tenant-unique key by construction, and drop this shared-CMK fallback. Key
-  # *creation* is deliberately out of Phase-1/AXI-1297 scope (references only).
-  kms_key_arn          = try(var.tenant_kms_key_arns[each.key], module.kms.key_arn)
-  residency            = try(each.value.residency, "")
+  # The tenant database lives on the shared RDS instance (topology §7.2/§9.1). The
+  # module refuses (precondition) when it does not exist.
+  database_host = try(module.database_rds[0].endpoint, "")
+  database_port = try(module.database_rds[0].port, 5432)
+
   cors_allowed_origins = ["https://${local.fqdn}"]
 
   # The compute host assumes each tenant role for per-job STS creds (AXI-1299).
@@ -91,6 +98,67 @@ module "tenant" {
   assume_role_principal_arns = compact([try(module.compute_ec2[0].instance_role_arn, "")])
 
   tags = local.base_tags
+}
+
+# Plan-time guard for the tenant set: only exists when at least one tenant is
+# declared (count 0 today → nothing planned). A tenant cannot be provisioned
+# without the shared RDS instance and the control-plane registry endpoint +
+# provisioner credential (Design A's row write would otherwise fail AFTER the data
+# plane exists). Preconditions on known values fail the PLAN, so nothing is applied
+# when one does not hold — no depends_on needed (and none wanted: it would defer
+# the module's data sources to apply time).
+resource "terraform_data" "tenant_provisioning_preconditions" {
+  count = length(var.tenants) > 0 ? 1 : 0
+
+  input = sort(keys({ for t in var.tenants : t.tenant_id => t }))
+
+  lifecycle {
+    precondition {
+      condition     = var.use_hds_data_stack
+      error_message = "var.tenants is non-empty but use_hds_data_stack = false: tenant databases live on the shared RDS instance, which only exists on the HDS data stack (FR7, §7.2)."
+    }
+    precondition {
+      condition     = var.control_plane_registry_url != ""
+      error_message = "var.tenants is non-empty but control_plane_registry_url is empty: the Tenant Registry row is written in the same apply (Design A, FR19)."
+    }
+    precondition {
+      condition     = nonsensitive(var.control_plane_provisioner_token != "")
+      error_message = "var.tenants is non-empty but control_plane_provisioner_token is empty (supply it as TF_VAR_control_plane_provisioner_token at apply time)."
+    }
+  }
+}
+
+# Admin connection to the SHARED RDS instance, used ONLY by modules/tenant to
+# create each tenant's database/roles/grants. Uses the RDS master credential
+# (admin-only, already in state via modules/database-rds); never reaches a runtime.
+# RDS is in private subnets: the apply must run where it can reach the instance —
+# by default its private endpoint, or a tunnel (SSM port-forward) via
+# var.tenant_db_admin_host/port. The provider connects lazily: with zero tenants
+# it is never contacted (the GitHub-hosted plan/apply stays unaffected).
+provider "postgresql" {
+  host            = var.tenant_db_admin_host != "" ? var.tenant_db_admin_host : try(module.database_rds[0].endpoint, "")
+  port            = var.tenant_db_admin_port != 0 ? var.tenant_db_admin_port : try(module.database_rds[0].port, 5432)
+  database        = try(module.database_rds[0].db_name, "postgres")
+  username        = try(module.database_rds[0].username, "")
+  password        = try(module.database_rds[0].password, "")
+  sslmode         = "require"
+  superuser       = false # RDS master is rds_superuser, not a real superuser
+  connect_timeout = 15
+}
+
+# The control plane's provisioner endpoint (Tenant Registry upsert, Design A).
+# Placeholder URI when unset: with zero tenants the provider is never contacted; a
+# non-empty tenant set is refused at plan time above unless the URL is supplied.
+provider "restapi" {
+  uri                  = var.control_plane_registry_url != "" ? var.control_plane_registry_url : "https://control-plane.invalid"
+  write_returns_object = true
+  id_attribute         = "tenantId"
+  timeout              = 30
+
+  headers = {
+    Authorization = "Bearer ${var.control_plane_provisioner_token}"
+    Content-Type  = "application/json"
+  }
 }
 
 # ---------------- Registry (ECR) ----------------

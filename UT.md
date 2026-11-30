@@ -520,3 +520,28 @@ ranges are allocated by the lead per sibling story.
 | UT-INFRA-905 | AXI-2282 | `tests/ci-failure-alert-workflow.bats` | A green run closes only its own workflow's issue, never another workflow's. |
 | UT-INFRA-906 | AXI-2282 | `tests/ci-failure-alert-workflow.bats` | `startup_failure` (Actions refusing jobs) counts as red. |
 | UT-INFRA-907 | AXI-2282 | `tests/ci-failure-alert-workflow.bats` | A `cancelled` run neither opens nor closes anything. |
+
+## AXI-1301
+
+Terraform `tenant` module (FR18/FR19 · AC9, NFR6/AC15). `terraform test`, offline (mock providers, `command = plan` only, Terraform >= 1.9): `make -C providers/aws tf-test`.
+
+| ID | Story | File | Behaviour |
+|----|-------|------|-----------|
+| UT-INFRA-130101 | AXI-1301 | `providers/aws/modules/tenant/tftests/tenant.tftest.hcl` | One tenant plans its whole data plane: CMK alias, bucket, IAM role, database + owner/app roles, both credential secrets, and its registry row, all named from `tenant_id`. |
+| UT-INFRA-130102 | AXI-1301 | `providers/aws/modules/tenant/tftests/tenant.tftest.hcl` | The tenant gets its OWN rotating CMK: the bucket is SSE-KMS with it, and so are both secrets. `kms_key_ref` is its ARN, with no shared-key or SSE-S3 fallback. |
+| UT-INFRA-130103 | AXI-1301 | `providers/aws/modules/tenant/tftests/tenant.tftest.hcl` | The tenant IAM policy has no `*` resource. Every resource is this bucket, its objects, this key, or the runtime secret. The owner (migration) secret is not granted. |
+| UT-INFRA-130104 | AXI-1301 | `providers/aws/modules/tenant/tftests/tenant.tftest.hcl` | The generated DB password appears in no module output and not in the registry row. Positive control: it is in the runtime secret. `secretRef` is the secret ARN. |
+| UT-INFRA-130105 | AXI-1301 | `providers/aws/modules/tenant/tftests/tenant.tftest.hcl` | The registry row written equals the module outputs: database/bucket/credential/kms refs, effective residency, and identity fields. No `status` key is written. |
+| UT-INFRA-130106 | AXI-1301 | `providers/aws/modules/tenant/tftests/tenant.tftest.hcl` | `data_plane = "shared"` writes the row with all four pointers null. The dedicated data plane is still provisioned, with its refs available as outputs. |
+| UT-INFRA-130107 | AXI-1301 | `providers/aws/modules/tenant/tftests/tenant.tftest.hcl` | The registry row is an idempotent `PUT` upsert keyed by `tenant_id`. Its destroy is the `POST …/offboard` transition, never a DELETE. `status` is excluded from drift. |
+| UT-INFRA-130108 | AXI-1301 | `providers/aws/modules/tenant/tftests/tenant.tftest.hcl` | An empty `organization_id`/`display_name` defaults to `tenant_id`. An empty `contract_ref` is written as null. |
+| UT-INFRA-130109 | AXI-1301 | `providers/aws/modules/tenant/tftests/tenant.tftest.hcl` | A residency different from the provider region is refused at plan time (NFR1/§9.4). |
+| UT-INFRA-130110 | AXI-1301 | `providers/aws/modules/tenant/tftests/tenant.tftest.hcl` | An empty `database_host` (no shared RDS instance) is refused at plan time. |
+| UT-INFRA-130111 | AXI-1301 | `providers/aws/modules/tenant/tftests/tenant.tftest.hcl` | A `data_plane` other than `dedicated`/`shared` is refused. |
+| UT-INFRA-130112 | AXI-1301 | `providers/aws/modules/tenant/tftests/tenant.tftest.hcl` | PUBLIC's CONNECT on the tenant DB is revoked. The app role gets CONNECT and DML only. Neither role is superuser/CREATEDB/CREATEROLE/REPLICATION. |
+| UT-INFRA-130113 | AXI-1301 | `providers/aws/modules/tenant/tftests/tenant.tftest.hcl` | A `tenant_id` that fits the bucket name but would overflow the 63-character Postgres identifier is refused, not silently truncated. |
+| UT-INFRA-130120 | AXI-1301 | `providers/aws/tftests/tenants.tftest.hcl` | Production shape with `tenants = []` plans zero tenant module instances and no provisioning guard (non-disruption, NFR6). |
+| UT-INFRA-130121 | AXI-1301 | `providers/aws/tftests/tenants.tftest.hcl` | A declared tenant gets exactly one module instance keyed by `tenant_id`. `organization_id` defaults to it. A `shared` declaration publishes no database pointer. |
+| UT-INFRA-130122 | AXI-1301 | `providers/aws/tftests/tenants.tftest.hcl` | A declared tenant without a control-plane registry URL is refused at plan time (Design A row write would fail after the data plane exists). |
+| UT-INFRA-130123 | AXI-1301 | `providers/aws/tftests/tenants.tftest.hcl` | A non-empty legacy `tenant_kms_key_arns` map is refused rather than silently ignored. |
+| UT-INFRA-130124 | AXI-1301 | `providers/aws/tftests/tenants.tftest.hcl` | A tenant declaration whose `data_plane` is not `dedicated`/`shared` is refused at the root variable. |

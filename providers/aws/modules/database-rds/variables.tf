@@ -19,7 +19,7 @@ variable "username" {
 }
 
 variable "app_runtime_username" {
-  description = "Least-privilege Postgres role for application runtime traffic (user-service, organization-service, bio-compute), scoped to the pilot tenant's own schemas only — no CREATE/DROP, no superuser, no cross-schema access (FR10/NFR2/AC8). Distinct from `username` (RDS master). Terraform only generates this role's password; the role itself is created by db/01_pilot_tenant_app_role.sql (no `postgresql` provider is configured in this repo — see CONTRACT.md)."
+  description = "Least-privilege Postgres role for application runtime traffic (user-service, organization-service, bio-compute), scoped to the pilot tenant's own schemas only — no CREATE/DROP, no superuser, no cross-schema access (FR10/NFR2/AC8). Distinct from `username` (RDS master). Terraform only generates this role's password; the role itself is created by db/01_pilot_tenant_app_role.sql. (The root's `postgresql` provider, added by AXI-1301, is used only by modules/tenant for per-tenant databases — it does not manage this role.)"
   type        = string
   default     = "axiome_app"
 }

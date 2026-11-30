@@ -1,7 +1,8 @@
-# These outputs are the Tenant Registry (FR2) pointers for this tenant. Phase 2
-# (Design A, FR19) writes them onto the registry row as a Terraform resource;
-# Phase 1 surfaces them so the app / registry can be populated against a known
-# contract without this module having to know about the registry table.
+# Tenant Registry (FR2) pointers for this tenant — the SAME values the registry row
+# (restapi_object.registry, Design A) carries when data_plane = "dedicated".
+# Every output is a REFERENCE (name / ARN / host). No output carries a password or
+# key material (FR5): the DB credentials live only in Secrets Manager, referenced
+# by ARN.
 
 output "bucket_name" {
   description = "Per-tenant bucket name — the registry `bucket_ref` (FR2)."
@@ -24,16 +25,46 @@ output "role_name" {
 }
 
 output "residency" {
-  description = "Recorded data-residency region for this tenant (NFR1); empty = provider region."
-  value       = var.residency
+  description = "Effective data-residency region recorded on the registry row (NFR1)."
+  value       = local.residency
 }
 
 output "kms_key_ref" {
-  description = <<-EOT
-    ARN of the CMK this tenant's bucket is encrypted with — the registry
-    `kms_key_ref` (FR2/FR5, a REFERENCE, never key material). Empty when the bucket
-    uses SSE-S3 (dev/local). A per-tenant key ARN here means NFR2's per-tenant-key
-    posture is realized for this tenant; the shared platform CMK otherwise.
-  EOT
-  value       = var.kms_key_arn
+  description = "ARN of this tenant's OWN CMK (created here, FR18) — the registry `kms_key_ref` (FR2/FR5, a reference, never key material)."
+  value       = aws_kms_key.tenant.arn
+}
+
+output "kms_key_alias" {
+  description = "Alias of the per-tenant CMK."
+  value       = aws_kms_alias.tenant.name
+}
+
+output "database_ref" {
+  description = "The registry `database_ref` (FR2): { host, dbName, secretRef } — secretRef is the runtime credential's Secrets Manager ARN, never the password."
+  value       = local.database_ref
+}
+
+output "db_owner_secret_ref" {
+  description = "Secrets Manager ARN of the database-OWNER (migration) credential — for Prisma migrate / the AXI-1303 copy engine. A reference; operator use only."
+  value       = aws_secretsmanager_secret.db_owner.arn
+}
+
+output "db_app_role" {
+  description = "Name of the per-tenant runtime (DML-only) Postgres role."
+  value       = postgresql_role.app.name
+}
+
+output "db_owner_role" {
+  description = "Name of the per-tenant database-owner (migration) Postgres role."
+  value       = postgresql_role.owner.name
+}
+
+output "data_plane" {
+  description = "\"dedicated\" when the registry row publishes the data-plane pointers, \"shared\" when it does not (tenant still routes to the shared data-plane DB)."
+  value       = var.data_plane
+}
+
+output "registry_row" {
+  description = "The Terraform-owned fields of the Tenant Registry row as written to the control plane (status is server-owned and absent)."
+  value       = local.registry_row
 }
