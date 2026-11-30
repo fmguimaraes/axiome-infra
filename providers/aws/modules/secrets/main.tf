@@ -116,6 +116,35 @@ resource "aws_ssm_parameter" "jwt_secret" {
   tags  = var.tags
 }
 
+# AXI-2833 (epic AXI-1293, residual R11) — service-to-service credential for the
+# internal HTTP listeners (user-service :3002, event-service :3003,
+# organization-service :3004). Both land in /opt/axiome/.env through the
+# get-parameters-by-path fetch: the gateway reads INTERNAL_SERVICE_TOKEN and
+# sends it; the listeners compare its SHA-256 against
+# INTERNAL_SERVICE_TOKEN_SHA256 and refuse every non-health route otherwise
+# (fail closed when unset). DEPLOY ORDER: apply this (and refresh .env) BEFORE
+# rolling out a backend image containing AXI-2833, or login (gateway -> user-
+# service /auth/*) answers 503. Rotation = taint the random_password, apply,
+# refresh .env, restart gateway + the three services together.
+resource "random_password" "internal_service_token" {
+  length  = 64
+  special = false
+}
+
+resource "aws_ssm_parameter" "internal_service_token" {
+  name  = "${local.prefix}/INTERNAL_SERVICE_TOKEN"
+  type  = "SecureString"
+  value = random_password.internal_service_token.result
+  tags  = var.tags
+}
+
+resource "aws_ssm_parameter" "internal_service_token_sha256" {
+  name  = "${local.prefix}/INTERNAL_SERVICE_TOKEN_SHA256"
+  type  = "SecureString"
+  value = sha256(random_password.internal_service_token.result)
+  tags  = var.tags
+}
+
 # Per-service Postgres URLs, isolated via per-service Postgres schemas (`?schema=`)
 # so one service's Prisma client can't touch another's tables. On the RDS/HDS path
 # these also carry the least-privilege pilot-tenant role (local.runtime_postgres_url

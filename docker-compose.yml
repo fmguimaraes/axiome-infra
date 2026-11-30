@@ -37,6 +37,12 @@ services:
       CONTROL_PLANE_SERVICE_PORT: "3005"
       # Local-dev only signing key for tenant assertions (fail-closed if unset).
       CONTROL_ASSERTION_SIGNING_KEY: ${CONTROL_ASSERTION_SIGNING_KEY:-local-dev-control-assertion-key-change-me}
+      # AXI-2833 (R11): service-to-service token for the internal HTTP listeners
+      # (user/org/event-service :3002-3004). The gateway SENDS the raw token; the
+      # listeners hold only its SHA-256 and refuse every non-health route without
+      # it (fail closed when unset). Local-dev only pair; override BOTH together.
+      INTERNAL_SERVICE_TOKEN: ${INTERNAL_SERVICE_TOKEN:-local-dev-internal-service-token-change-me}
+      INTERNAL_SERVICE_TOKEN_SHA256: ${INTERNAL_SERVICE_TOKEN_SHA256:-26c6719c056dabe8530ea09f1e8f7593cbcf98a060731c0fc786a5eb48e71ce7}
       # --- Mongo: this worktree's own event-store database ---
       MONGODB_URL: mongodb://${MONGODB_USER:-axiome}:${MONGODB_PASSWORD:-axiome_local_dev}@mongodb:27017/${MONGODB_DB}?authSource=admin&directConnection=true
       # --- RabbitMQ: this worktree's own vhost ---
