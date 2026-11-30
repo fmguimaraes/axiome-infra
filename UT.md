@@ -545,3 +545,26 @@ Terraform `tenant` module (FR18/FR19 · AC9, NFR6/AC15). `terraform test`, offli
 | UT-INFRA-130122 | AXI-1301 | `providers/aws/tftests/tenants.tftest.hcl` | A declared tenant without a control-plane registry URL is refused at plan time (Design A row write would fail after the data plane exists). |
 | UT-INFRA-130123 | AXI-1301 | `providers/aws/tftests/tenants.tftest.hcl` | A non-empty legacy `tenant_kms_key_arns` map is refused rather than silently ignored. |
 | UT-INFRA-130124 | AXI-1301 | `providers/aws/tftests/tenants.tftest.hcl` | A tenant declaration whose `data_plane` is not `dedicated`/`shared` is refused at the root variable. |
+
+## AXI-1308
+
+Design-B optional dedicated single-tenant isolation cell (FR19, AC3) — a Terraform
+TARGET on top of the AXI-1301 `tenant` module (reused unchanged), not a
+re-architecture. `UT-INFRA-130801`..`130806` cover the new
+`modules/tenant-dedicated-instance` module in isolation; `UT-INFRA-130807`..`130811`
+cover the root wiring (`var.dedicated_cell_tenant`, the aliased `postgresql`
+provider, the reused `module.tenant` instance).
+
+| ID | Story | File | Behaviour |
+|----|-------|------|-----------|
+| UT-INFRA-130801 | AXI-1308 | `providers/aws/modules/tenant-dedicated-instance/tftests/tenant_dedicated_instance.tftest.hcl` | The dedicated instance and its subnet group are named `<naming_prefix>-tenant-<tenant_id>-pg`. |
+| UT-INFRA-130802 | AXI-1308 | `providers/aws/modules/tenant-dedicated-instance/tftests/tenant_dedicated_instance.tftest.hcl` | The dedicated instance is storage-encrypted with the supplied (platform) CMK. |
+| UT-INFRA-130803 | AXI-1308 | `providers/aws/modules/tenant-dedicated-instance/tftests/tenant_dedicated_instance.tftest.hcl` | Staging does not set `deletion_protection` (production-only, mirroring `modules/database-rds`). |
+| UT-INFRA-130804 | AXI-1308 | `providers/aws/modules/tenant-dedicated-instance/tftests/tenant_dedicated_instance.tftest.hcl` | Production sets `deletion_protection` and a `final_snapshot_identifier` derived from the instance name. |
+| UT-INFRA-130805 | AXI-1308 | `providers/aws/modules/tenant-dedicated-instance/tftests/tenant_dedicated_instance.tftest.hcl` | The generated admin password reaches the instance (positive control) but appears in no non-sensitive module output. |
+| UT-INFRA-130806 | AXI-1308 | `providers/aws/modules/tenant-dedicated-instance/tftests/tenant_dedicated_instance.tftest.hcl` | An empty `subnet_ids` is refused at plan time rather than defaulting to the account's default VPC. |
+| UT-INFRA-130807 | AXI-1308 | `providers/aws/tftests/dedicated_cell.tftest.hcl` | `var.dedicated_cell_tenant = null` (the default) plans no dedicated-cell instance, tenant module instance or guard (non-disruption, NFR6/AC15). |
+| UT-INFRA-130808 | AXI-1308 | `providers/aws/tftests/dedicated_cell.tftest.hcl` | A `dedicated_cell_tenant` declaration plans exactly one dedicated instance and one `module.tenant` instance, always with `data_plane = "dedicated"`, and its registry row is populated. |
+| UT-INFRA-130809 | AXI-1308 | `providers/aws/tftests/dedicated_cell.tftest.hcl` | A `tenant_id` that appears in both `var.tenants` and `var.dedicated_cell_tenant` is refused by a precondition on `terraform_data.dedicated_cell_preconditions` — a tenant is provisioned by exactly one target. |
+| UT-INFRA-130810 | AXI-1308 | `providers/aws/tftests/dedicated_cell.tftest.hcl` | A dedicated-cell declaration without a control-plane registry URL is refused at plan time, mirroring the Design-A guard. |
+| UT-INFRA-130811 | AXI-1308 | `providers/aws/tftests/dedicated_cell.tftest.hcl` | The dedicated-cell tenant's `database_ref.host` equals the DEDICATED instance's own endpoint and does NOT equal the shared RDS instance's (distinctly-mocked) endpoint, and the dedicated instance is a structurally separate RDS resource from the shared one, never reusing it. The actual `postgresql.dedicated_cell` provider-alias BINDING is a plan-value-observation blind spot for `terraform test` (mocked providers) — verified by code review, not by this test. |

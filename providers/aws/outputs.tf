@@ -80,6 +80,19 @@ output "tenant_registry_rows" {
   value       = { for id, m in module.tenant : id => m.registry_row }
 }
 
+# ---------------- Dedicated single-tenant isolation cell (FR19/AC3, Design B) ----------------
+# null/empty while var.dedicated_cell_tenant is unset (non-disruption, NFR6).
+
+output "dedicated_cell_registry_row" {
+  description = "The Terraform-owned Tenant Registry row fields for the dedicated-cell tenant (status is server-owned). null until var.dedicated_cell_tenant is set."
+  value       = try(module.tenant_dedicated_cell[0].registry_row, null)
+}
+
+output "dedicated_cell_rds_endpoint" {
+  description = "Dedicated RDS instance endpoint for the Design-B cell. null until var.dedicated_cell_tenant is set."
+  value       = try(module.tenant_dedicated_cell_rds[0].endpoint, null)
+}
+
 output "ssm_parameter_prefix" {
   description = "SSM Parameter Store prefix where runtime config is stored"
   value       = module.secrets.parameter_prefix

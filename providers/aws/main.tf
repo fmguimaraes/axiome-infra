@@ -161,6 +161,109 @@ provider "restapi" {
   }
 }
 
+# ---------------- Dedicated single-tenant isolation cell (Design B · FR19/AC3) ----------------
+# AXI-1308 — the optional, as-needed TARGET on top of modules/tenant (unchanged):
+# one tenant gets its OWN RDS instance instead of a database on the shared one.
+# null (default) plans nothing; a tenant is added here only by a reviewed code
+# change (the provider alias below cannot be parameterized over a dynamic list —
+# see var.dedicated_cell_tenant and docs/tenant-provisioning.md § Design B).
+
+module "tenant_dedicated_cell_rds" {
+  source = "./modules/tenant-dedicated-instance"
+  count  = var.dedicated_cell_tenant != null ? 1 : 0
+
+  naming_prefix          = local.naming_prefix
+  environment            = var.environment
+  tenant_id              = var.dedicated_cell_tenant.tenant_id
+  kms_key_arn            = module.kms.key_arn
+  subnet_ids             = module.network[0].private_subnet_ids
+  vpc_security_group_ids = [module.network[0].data_security_group_id]
+  instance_class         = var.dedicated_cell_tenant.instance_class
+  allocated_storage      = var.dedicated_cell_tenant.allocated_storage
+  max_allocated_storage  = var.dedicated_cell_tenant.max_allocated_storage
+  multi_az               = var.dedicated_cell_tenant.multi_az
+  backup_retention_days  = var.dedicated_cell_tenant.backup_retention_days
+  tags                   = local.base_tags
+}
+
+# Plan-time guard mirroring terraform_data.tenant_provisioning_preconditions above,
+# for the dedicated-cell target.
+resource "terraform_data" "dedicated_cell_preconditions" {
+  count = var.dedicated_cell_tenant != null ? 1 : 0
+
+  input = var.dedicated_cell_tenant.tenant_id
+
+  lifecycle {
+    precondition {
+      condition     = var.use_hds_data_stack
+      error_message = "var.dedicated_cell_tenant is set but use_hds_data_stack = false: a dedicated cell needs the private data-tier subnets (FR19/§7.2)."
+    }
+    precondition {
+      condition     = var.control_plane_registry_url != ""
+      error_message = "var.dedicated_cell_tenant is set but control_plane_registry_url is empty: the Tenant Registry row is written in the same apply (Design A row-write mechanism, reused by Design B)."
+    }
+    precondition {
+      condition     = nonsensitive(var.control_plane_provisioner_token != "")
+      error_message = "var.dedicated_cell_tenant is set but control_plane_provisioner_token is empty (supply it as TF_VAR_control_plane_provisioner_token at apply time)."
+    }
+    # Cross-variable check (needs var.tenants, not just var.dedicated_cell_tenant
+    # itself) — kept as a precondition here rather than a `validation` block on
+    # the variable, because a variable `validation` referencing another
+    # variable requires Terraform >= 1.9 and this environment is pinned to
+    # Terraform 1.7 (terraform-ci.yml / terraform-cd.yml / scripts/deploy.sh).
+    precondition {
+      condition     = !contains([for t in var.tenants : t.tenant_id], var.dedicated_cell_tenant.tenant_id)
+      error_message = "dedicated_cell_tenant.tenant_id must not also appear in var.tenants: a tenant is provisioned by exactly one target (shared Design A, or this dedicated Design B cell), never both."
+    }
+  }
+}
+
+# Admin connection to the DEDICATED instance — an explicit alias, never the default
+# `postgresql` provider above (which stays pointed at the shared instance). Lazy:
+# with var.dedicated_cell_tenant = null this alias is declared but never contacted
+# (same non-disruption shape as the default provider, NFR6/AC15).
+provider "postgresql" {
+  alias = "dedicated_cell"
+
+  host            = var.dedicated_cell_db_admin_host != "" ? var.dedicated_cell_db_admin_host : try(module.tenant_dedicated_cell_rds[0].endpoint, "")
+  port            = var.dedicated_cell_db_admin_port != 0 ? var.dedicated_cell_db_admin_port : try(module.tenant_dedicated_cell_rds[0].port, 5432)
+  database        = try(module.tenant_dedicated_cell_rds[0].db_name, "postgres")
+  username        = try(module.tenant_dedicated_cell_rds[0].username, "")
+  password        = try(module.tenant_dedicated_cell_rds[0].password, "")
+  sslmode         = "require"
+  superuser       = false
+  connect_timeout = 15
+}
+
+# modules/tenant REUSED, unchanged (not duplicated) — re-pointed at the dedicated
+# instance via the aliased provider instead of the shared one. data_plane is forced
+# to "dedicated": a Design-B cell has no shared-instance fallback to protect, so
+# there is nothing for the "shared" value to mean here.
+module "tenant_dedicated_cell" {
+  source = "./modules/tenant"
+  count  = var.dedicated_cell_tenant != null ? 1 : 0
+
+  providers = {
+    postgresql = postgresql.dedicated_cell
+  }
+
+  naming_prefix   = local.naming_prefix
+  tenant_id       = var.dedicated_cell_tenant.tenant_id
+  organization_id = var.dedicated_cell_tenant.organization_id
+  display_name    = var.dedicated_cell_tenant.display_name
+  contract_ref    = var.dedicated_cell_tenant.contract_ref
+  residency       = var.dedicated_cell_tenant.residency
+  data_plane      = "dedicated"
+
+  database_host = try(module.tenant_dedicated_cell_rds[0].endpoint, "")
+  database_port = try(module.tenant_dedicated_cell_rds[0].port, 5432)
+
+  cors_allowed_origins       = ["https://${local.fqdn}"]
+  assume_role_principal_arns = compact([try(module.compute_ec2[0].instance_role_arn, "")])
+
+  tags = local.base_tags
+}
+
 # ---------------- Registry (ECR) ----------------
 # ECR repositories are account-shared and owned by the dedicated `../shared` state
 # (FR8/AC8) — never by a per-environment (dev/staging/production) state, so a stray

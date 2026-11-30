@@ -59,6 +59,66 @@ variable "tenants" {
   }
 }
 
+variable "dedicated_cell_tenant" {
+  description = <<-EOT
+    AT MOST ONE tenant in this environment provisioned onto its OWN dedicated RDS
+    instance (Design B, FR19/AC3) instead of a database on the shared instance
+    (Design A — var.tenants / modules/tenant, the default path for every other
+    tenant). Optional / as-needed (epic AXI-1293 Phase 3): this is a dedicated
+    Terraform TARGET on top of the existing tenant module, not a re-architecture of
+    it — modules/tenant is reused unchanged, re-pointed at
+    module.tenant_dedicated_cell_rds instead of the shared instance.
+
+    null (default) = no dedicated cell in this environment (non-disruption, NFR6).
+
+      tenant_id              — Tenant Registry tenant_id (FR2); must NOT also
+                                appear in var.tenants (a tenant is provisioned by
+                                exactly one target).
+      organization_id        — owner-of-record org (FR24); "" = tenant_id.
+      display_name           — registry display name; "" = tenant_id.
+      contract_ref           — FR18 contract reference; "" = null.
+      residency              — region (NFR1); "" = provider region.
+      instance_class         — dedicated instance sizing; default db.t3.micro
+                                (independent of var.rds_instance_class — a cell
+                                serves one tenant's load, usually smaller).
+      allocated_storage / max_allocated_storage — GiB, default 20 / 100.
+      multi_az               — default false.
+      backup_retention_days  — default 7.
+
+    Terraform requires a STATICALLY declared provider alias per RDS instance, so a
+    SECOND simultaneous dedicated cell in the same environment needs a second,
+    explicitly duplicated `module.tenant_dedicated_cell_rds`/`provider "postgresql"
+    { alias = ... }`/`module.tenant_dedicated_cell` block set in main.tf under a new
+    local name — not a loop over a list. That is a deliberate, reviewable
+    consequence of "as-needed", not a TODO (docs/tenant-provisioning.md § Design B).
+  EOT
+  type = object({
+    tenant_id             = string
+    organization_id       = optional(string, "")
+    display_name          = optional(string, "")
+    contract_ref          = optional(string, "")
+    residency             = optional(string, "")
+    instance_class        = optional(string, "db.t3.micro")
+    allocated_storage     = optional(number, 20)
+    max_allocated_storage = optional(number, 100)
+    multi_az              = optional(bool, false)
+    backup_retention_days = optional(number, 7)
+  })
+  default  = null
+  nullable = true
+
+  # NOTE: the "tenant_id must not also appear in var.tenants" check is NOT a
+  # `validation` block here — a validation condition referencing a DIFFERENT
+  # variable (var.tenants) requires Terraform >= 1.9, but this environment is
+  # pinned to Terraform 1.7 (terraform-ci.yml / terraform-cd.yml / scripts/
+  # deploy.sh TF_VERSION), where `terraform validate` fails outright with
+  # "Invalid reference in variable validation ... can only refer to the
+  # variable itself". The cross-variable check instead lives as a
+  # `precondition` on terraform_data.dedicated_cell_preconditions below (same
+  # pattern as its other Design-B guards, which are likewise allowed to
+  # reference other variables) — see UT-INFRA-130809.
+}
+
 variable "tenant_kms_key_arns" {
   description = <<-EOT
     DEPRECATED (AXI-1301) — kept declared only so an old tfvars/TF_VAR does not
@@ -104,6 +164,30 @@ variable "tenant_db_admin_host" {
 
 variable "tenant_db_admin_port" {
   description = "Override port for tenant_db_admin_host (e.g. the local end of an SSM port-forward). 0 = the RDS port."
+  type        = number
+  default     = 0
+}
+
+variable "dedicated_cell_db_admin_host" {
+  description = <<-EOT
+    Override host the `postgresql.dedicated_cell` provider alias uses to reach
+    the DEDICATED-CELL RDS instance for tenant database/role provisioning
+    (e.g. 127.0.0.1 behind an SSM port-forward) — the Design-B equivalent of
+    `var.tenant_db_admin_host`. Empty = the dedicated instance's private
+    endpoint directly. REQUIRED (non-empty) for any apply run from outside the
+    VPC: the dedicated instance is in the private data-tier subnets like the
+    shared one, so without a tunnel the dedicated RDS instance would be
+    created (it has `prevent_destroy` — hard to clean up) and the apply would
+    then fail provisioning the tenant database/roles, leaving a
+    half-provisioned cell. See docs/tenant-provisioning.md § Design B.
+    Only used when var.dedicated_cell_tenant is non-null.
+  EOT
+  type        = string
+  default     = ""
+}
+
+variable "dedicated_cell_db_admin_port" {
+  description = "Override port for dedicated_cell_db_admin_host (e.g. the local end of an SSM port-forward). 0 = the dedicated instance's own port."
   type        = number
   default     = 0
 }

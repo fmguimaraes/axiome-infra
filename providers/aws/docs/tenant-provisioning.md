@@ -373,6 +373,134 @@ files would break every production plan and apply. This was verified with
 Terraform 1.7.5. CI does
 not run them yet (F4).
 
+## Design B — optional dedicated single-tenant isolation cell (AXI-1308, FR19/AC3)
+
+Design A (above) always provisions a tenant's database on the **shared** RDS
+instance (`var.database_host`, `module.database_rds`), whether or not its registry
+row publishes the pointers. Some regulated or high-value tenants need more: their
+**own** RDS instance, with no shared-instance blast radius at all. That is Design B,
+and it is **optional / as-needed** (epic AXI-1293 Phase 3) — most tenants never use
+it.
+
+### How a dedicated cell is requested: registry field → Terraform target
+
+There is **no runtime toggle**. A dedicated cell is requested the same way every
+other tenant change is: a reviewed **Terraform code change**, merged — the merge is
+the consent gate (§13.7), same as Design A.
+
+1. **Declare it.** Add one object to `var.dedicated_cell_tenant` in the
+   environment's `terraform.tfvars` (`environments/<env>/terraform.tfvars`):
+
+   ```hcl
+   dedicated_cell_tenant = {
+     tenant_id = "regulated-tenant-slug" # must NOT also appear in var.tenants
+     # organization_id / display_name / contract_ref / residency: same meaning
+     # as modules/tenant (empty = sensible default). Sizing: instance_class,
+     # allocated_storage, max_allocated_storage, multi_az, backup_retention_days.
+   }
+   ```
+
+   `var.dedicated_cell_tenant` is a **single optional object**, not a list, by
+   design: Terraform providers cannot be parameterized dynamically per `for_each`
+   key (see "Why one block, not a loop" below), so each simultaneous dedicated cell
+   needs its own literal provider-alias + module block in `main.tf` — a second cell
+   in the same environment is a reviewable code change (duplicate the three blocks
+   under a new local name), not a tfvars-only change. One cell per environment
+   covers every case to date.
+
+2. **What gets provisioned, in one apply:**
+   * `module.tenant_dedicated_cell_rds` (`modules/tenant-dedicated-instance`) — a
+     single-tenant `aws_db_instance` on the platform's private subnets, encrypted
+     with the **platform** CMK (`module.kms`), sized independently of the shared
+     instance (defaults: `db.t3.micro`, 20→100 GiB, single-AZ, 7-day backups —
+     override per declaration).
+   * An aliased `postgresql` provider (`postgresql.dedicated_cell`) pointed at that
+     instance's endpoint — a second, explicit provider configuration, never the
+     default `postgresql` provider that Design A tenants use against the shared
+     instance.
+   * `module "tenant_dedicated_cell"` — **the SAME `modules/tenant` used by every
+     Design-A tenant, unchanged**, instantiated once more with
+     `providers = { postgresql = postgresql.dedicated_cell }`,
+     `database_host`/`database_port` pointed at the dedicated instance instead of
+     the shared one, and `data_plane` forced to `"dedicated"` (a Design-B cell has
+     no shared-instance fallback to protect, so there is nothing for `"shared"` to
+     mean here). Every other Design-A guarantee — per-tenant CMK, bucket, IAM role,
+     least-privilege DB roles, PUBLIC-CONNECT revoke, the Tenant Registry
+     idempotent-upsert row, `prevent_destroy` on every data-bearing resource — holds
+     identically, because it is literally the same module code.
+
+   This is the "registry/Terraform target change, not a re-architecture" the epic
+   calls for: Design B is a new **target** (where the tenant's database lives), not
+   a new **mechanism** (how a tenant's data plane and registry row are built).
+
+   **Tunnel for the dedicated instance.** Like the shared RDS instance, the
+   dedicated instance sits in the private data-tier subnets — there is no public
+   route to it. The `postgresql.dedicated_cell` provider alias has its own
+   tunnel-override pair, `var.dedicated_cell_db_admin_host` /
+   `dedicated_cell_db_admin_port`, parallel to Design A's `tenant_db_admin_host` /
+   `tenant_db_admin_port`. **Running an apply without this tunnel open is not a
+   slower path to the same result — it fails destructively:** the dedicated
+   `aws_db_instance` is created first (it carries `prevent_destroy`, so it is NOT
+   a one-command cleanup), and only then does the apply try to reach it directly
+   over its private endpoint to provision the tenant database/roles and fail,
+   leaving a half-provisioned cell. The dedicated instance does not exist yet on
+   the first apply, so its tunnel can only be opened against it once the
+   instance itself is up — on the first apply for a new cell, apply in two
+   passes:
+   * **(a)** `terraform apply -target=module.tenant_dedicated_cell_rds` — this
+     creates only the RDS instance (no tunnel needed yet, since AWS API calls
+     create it, not the `postgresql` provider). An untargeted first apply would
+     also create the tenant's KMS key, bucket, IAM role and secrets (all
+     `prevent_destroy`) before failing at the postgresql step — recoverable, but
+     exactly the half-provisioned state this note exists to avoid.
+   * **(b)** open a second SSM port-forward to the dedicated instance's endpoint
+     (distinct from the shared-instance tunnel in step 2 of the checklist above,
+     e.g. `127.0.0.1:15433`), export:
+     * `TF_VAR_dedicated_cell_db_admin_host=127.0.0.1`
+     * `TF_VAR_dedicated_cell_db_admin_port=15433`
+
+     then run a full `terraform apply` to provision the tenant database/roles on
+     it.
+
+   Once a cell exists, every later plan or apply in that environment needs both
+   tunnels open, because refresh contacts the dedicated instance too.
+
+3. **Plan review, apply, verify, rollback.** Same checklist as Design A (§ above),
+   with two differences: the plan additionally shows
+   `module.tenant_dedicated_cell_rds[0]`'s instance/subnet-group creates, and there
+   is no `data_plane` rollback flip — removing a dedicated cell follows the same
+   `prevent_destroy` + `terraform state rm` + explicit offboarding procedure as any
+   other data-bearing tenant resource (§ Rollback & offboarding), not a one-line
+   flip, because its data lives on infrastructure that has no "shared" mode to fall
+   back to.
+
+### Why one block, not a loop over a list
+
+A `for_each`/`count` module block can forward an **explicit, statically-aliased**
+provider configuration (`providers = { postgresql = postgresql.some_alias }`), but
+Terraform cannot synthesize a *new* provider alias per loop key — every alias must
+be declared by name in the configuration, independent of how many tenants end up
+using it. Design A's shared-instance tenants avoid this entirely: they all share
+the ONE default `postgresql` provider, so `for_each` over `var.tenants` works.
+Design B tenants each need their OWN instance and therefore their own provider
+configuration, so each one is a named block, not a loop iteration. This is a
+Terraform language constraint, not a design preference, and is unlikely to change
+before HCP Terraform's (still experimental) dynamic-provider-instances feature
+reaches this codebase's pinned Terraform version (CI/CD pin 1.7; module tests need
+>= 1.9).
+
+### Tests
+
+```bash
+cd providers/aws/modules/tenant-dedicated-instance && terraform init -backend=false -test-directory=tftests && terraform test -test-directory=tftests   # UT-INFRA-130801..130806
+cd providers/aws                                    && terraform init -backend=false -test-directory=tftests && terraform test -test-directory=tftests   # UT-INFRA-130807..130811 (dedicated_cell.tftest.hcl), plus 130120..130124 unaffected
+```
+
+Same offline shape as Design A's tests: every provider is `mock_provider`, every
+run is `command = plan`, nothing is created. `terraform fmt`/`validate`/`plan`
+against a local/mocked backend only — **no `apply`**; applying a dedicated cell is
+strictly an owner act, run from the staging/production checklist above.
+
 ## Open items / follow-ups
 
 * **O1 (owner).** Where tenant applies run. Today it is an operator shell through
