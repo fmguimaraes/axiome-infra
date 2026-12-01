@@ -568,3 +568,18 @@ provider, the reused `module.tenant` instance).
 | UT-INFRA-130809 | AXI-1308 | `providers/aws/tftests/dedicated_cell.tftest.hcl` | A `tenant_id` that appears in both `var.tenants` and `var.dedicated_cell_tenant` is refused by a precondition on `terraform_data.dedicated_cell_preconditions` — a tenant is provisioned by exactly one target. |
 | UT-INFRA-130810 | AXI-1308 | `providers/aws/tftests/dedicated_cell.tftest.hcl` | A dedicated-cell declaration without a control-plane registry URL is refused at plan time, mirroring the Design-A guard. |
 | UT-INFRA-130811 | AXI-1308 | `providers/aws/tftests/dedicated_cell.tftest.hcl` | The dedicated-cell tenant's `database_ref.host` equals the DEDICATED instance's own endpoint and does NOT equal the shared RDS instance's (distinctly-mocked) endpoint, and the dedicated instance is a structurally separate RDS resource from the shared one, never reusing it. The actual `postgresql.dedicated_cell` provider-alias BINDING is a plan-value-observation blind spot for `terraform test` (mocked providers) — verified by code review, not by this test. |
+
+## AXI-2518
+
+AI Review Panel merge-on-green: never merge a draft, never merge blind on `GITHUB_TOKEN`
+(epic AXI-2280 CI Robustness, SI-041). `tests/merge-on-green-draft-token-guard.bats`, structural
+(python3 + yaml) per-step assertions against the real `.github/workflows/ai-review-panel.yml` /
+`terraform-ci.yml`, mirroring axiome-back's AXI-2281 precedent.
+
+| ID | Story | File | Behaviour |
+|----|-------|------|-----------|
+| UT-INFRA-251801 | AXI-2518 | `tests/merge-on-green-draft-token-guard.bats` | merge-on-green's draft-check step reads the PR's `.draft` via the API and runs before "Merge to main" |
+| UT-INFRA-251802 | AXI-2518 | `tests/merge-on-green-draft-token-guard.bats` | "Wait for CI" and "Merge to main" both carry `if: steps.draft-check.outputs.draft != 'true'` |
+| UT-INFRA-251803 | AXI-2518 | `tests/merge-on-green-draft-token-guard.bats` | the merge step's `GH_TOKEN` is `secrets.MERGE_USER_TOKEN \|\| secrets.GITHUB_TOKEN` (falls back only when unset) |
+| UT-INFRA-251804 | AXI-2518 | `tests/merge-on-green-draft-token-guard.bats` | `terraform-ci.yml` now declares `workflow_dispatch` (was missing before this story) |
+| UT-INFRA-251805 | AXI-2518 | `tests/merge-on-green-draft-token-guard.bats` | no automatic post-merge `terraform-cd.yml` dispatch was added — deliberately left as an operator action given the apply blast radius |

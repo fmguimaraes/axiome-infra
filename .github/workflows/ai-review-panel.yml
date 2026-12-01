@@ -383,7 +383,25 @@ jobs:
           fi
           echo "Blocking lenses PASS. Proceeding."
 
+      # AXI-2518: a draft PR is work-in-progress by definition and is never
+      # eligible for merge-on-green, regardless of lens/CI outcome — mark
+      # it "Ready for review" to opt in. Checked via the API (never the
+      # PR-opened event payload) so a PR drafted AFTER opening is still caught.
+      - name: Skip merge-on-green for a draft PR
+        id: draft-check
+        run: |
+          is_draft=$(gh api "repos/$REPO/pulls/$PR" --jq '.draft')
+          if [ "$is_draft" = "true" ]; then
+            gh pr comment "$PR" --repo "$REPO" --body \
+              ":information_source: **AI Review Panel — not merging.** This PR is a draft, so it is not eligible for merge-on-green. Mark it \"Ready for review\" once it should be merged."
+            echo "PR #$PR is a draft — skipping merge-on-green."
+            echo "draft=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "draft=false" >> "$GITHUB_OUTPUT"
+
       - name: Wait for CI (terraform-ci "fmt + validate" check) on head SHA
+        if: steps.draft-check.outputs.draft != 'true'
         run: |
           head=$(gh api "repos/$REPO/pulls/$PR" --jq '.head.sha')
           echo "Waiting on CI for head SHA: $head"
@@ -401,7 +419,27 @@ jobs:
           echo "Timed out waiting for CI on $head."
           exit 1
 
+      # AXI-2518: `gh pr merge` below authenticates as whatever GH_TOKEN
+      # resolves to. GitHub does not fire push-event workflows from a merge
+      # commit authored by the default secrets.GITHUB_TOKEN. For this repo
+      # that specifically means an infra PR that touches `.tf`/`.tfvars`/
+      # `modules/**`/`environments/**` can merge here and never trigger
+      # terraform-cd.yml's `push` gate for its own change (terraform-cd.yml's
+      # existing `workflow_dispatch` is today's only recovery for that case —
+      # deliberately not auto-triggered from here: an unattended post-merge
+      # `terraform apply` dispatch has its own blast radius and is left as an
+      # explicit operator action, not something this story automates).
+      # Preferred fix: merge with a real user/App token instead of the bot
+      # token, so the merge DOES trigger `push`. secrets.MERGE_USER_TOKEN (a
+      # fine-grained PAT or GitHub App installation token scoped
+      # `contents: write` + `pull-requests: write` on this repo; not yet
+      # provisioned — owner action) is read first and falls back to
+      # secrets.GITHUB_TOKEN automatically when unset, so this line is a
+      # no-op until the secret exists.
       - name: Merge to main
+        if: steps.draft-check.outputs.draft != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.MERGE_USER_TOKEN || secrets.GITHUB_TOKEN }}
         run: gh pr merge "$PR" --repo "$REPO" --squash --delete-branch
 
   # Ring the bell: tell the "PR Review Outcomes" Multica autopilot to run its bounded

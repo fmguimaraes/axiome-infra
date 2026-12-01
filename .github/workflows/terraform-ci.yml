@@ -17,6 +17,12 @@ on:
       - 'environments/**'
       - 'scripts/**'
       - '.github/workflows/terraform-ci.yml'
+  # AXI-2518: manual-recovery escape hatch, independent of the merge-token
+  # fix in ai-review-panel.yml — lets an operator re-run fmt + validate + plan
+  # against any ref on demand (e.g. to re-check main's head after a
+  # merge-on-green merge, or to re-run a check this path-filtered trigger
+  # didn't fire for).
+  workflow_dispatch:
 
 permissions:
   contents: read
