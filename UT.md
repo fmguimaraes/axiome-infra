@@ -583,3 +583,32 @@ AI Review Panel merge-on-green: never merge a draft, never merge blind on `GITHU
 | UT-INFRA-251803 | AXI-2518 | `tests/merge-on-green-draft-token-guard.bats` | the merge step's `GH_TOKEN` is `secrets.MERGE_USER_TOKEN \|\| secrets.GITHUB_TOKEN` (falls back only when unset) |
 | UT-INFRA-251804 | AXI-2518 | `tests/merge-on-green-draft-token-guard.bats` | `terraform-ci.yml` now declares `workflow_dispatch` (was missing before this story) |
 | UT-INFRA-251805 | AXI-2518 | `tests/merge-on-green-draft-token-guard.bats` | no automatic post-merge `terraform-cd.yml` dispatch was added — deliberately left as an operator action given the apply blast radius |
+
+## AXI-2965
+
+Opt-in `external-exec` local/on-prem execution-stack profile (epic AXI-2957 Area E):
+`docker-compose.external-exec.yml`, `scripts/external-exec/{rabbitmq-topology,nftables-allowlist,gen-dev-signing-cert}.sh`,
+`scripts/wt-up.sh --external-exec` wiring. `apply`/`nft`'s real ruleset-loading path
+is deliberately untested here (standing rule: never touch the real network
+namespace in a test) — only `render`/`check`, both pure/read-only.
+
+| ID | Story | File | Behaviour |
+|----|-------|------|-----------|
+| UT-INFRA-950 | AXI-2965 | `tests/rabbitmq-topology.bats` | declares each pool's dead-letter exchange and queue before the pool's own queue (FR41) |
+| UT-INFRA-951 | AXI-2965 | `tests/rabbitmq-topology.bats` | declares the `ext.jobs.cpu` and `ext.jobs.gpu` queues themselves (FR41) |
+| UT-INFRA-952 | AXI-2965 | `tests/rabbitmq-topology.bats` | exits non-zero when the management API never becomes reachable |
+| UT-INFRA-953 | AXI-2965 | `tests/rabbitmq-topology.bats` | never declares a queue before confirming the API is reachable (ordering) |
+| UT-INFRA-954 | AXI-2965 | `tests/nftables-allowlist.bats` | `render` drops all inbound except established/related (FR42) |
+| UT-INFRA-955 | AXI-2965 | `tests/nftables-allowlist.bats` | `render` allows only the configured destinations, by host and port (FR42) |
+| UT-INFRA-956 | AXI-2965 | `tests/nftables-allowlist.bats` | `render` drops link-local instance-metadata addresses (FR42) |
+| UT-INFRA-957 | AXI-2965 | `tests/nftables-allowlist.bats` | `render` allows DNS so allowlisted hostnames still resolve |
+| UT-INFRA-958 | AXI-2965 | `tests/nftables-allowlist.bats` | `check` reports `ACTIVE` when the table is installed (FR104) |
+| UT-INFRA-959 | AXI-2965 | `tests/nftables-allowlist.bats` | `check` reports `INACTIVE` (non-zero) when the table is absent (FR104, EC43) |
+| UT-INFRA-960 | AXI-2965 | `tests/nftables-allowlist.bats` | an unknown subcommand prints usage and exits non-zero |
+| UT-INFRA-961 | AXI-2965 | `tests/gen-dev-signing-cert.bats` | writes a private key and a matching public cert (FR100) |
+| UT-INFRA-962 | AXI-2965 | `tests/gen-dev-signing-cert.bats` | the private key is not world/group readable |
+| UT-INFRA-963 | AXI-2965 | `tests/gen-dev-signing-cert.bats` | re-running is a no-op when both files already exist (idempotent) |
+| UT-INFRA-964 | AXI-2965 | `tests/wt-up-external-exec.bats` | without `--external-exec` the profile is never started — default `wt-up.sh` is unchanged |
+| UT-INFRA-965 | AXI-2965 | `tests/wt-up-external-exec.bats` | `--external-exec` starts the app stack with the extra compose file |
+| UT-INFRA-966 | AXI-2965 | `tests/wt-up-external-exec.bats` | `--external-exec` provisions the registry bucket (FR99) |
+| UT-INFRA-967 | AXI-2965 | `tests/wt-up-external-exec.bats` | `--external-exec` generates the dev signing cert exactly once |

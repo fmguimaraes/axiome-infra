@@ -1,0 +1,152 @@
+# AXI-2965 — opt-in `external-exec` profile: local/on-prem execution stack for
+# client operations (epic AXI-2957, Area E). NOT started by a bare
+# `wt-up.sh` — only by `wt-up.sh --external-exec` (see scripts/wt-up.sh).
+#
+# Provider-independent (D12/D13, NFR16, NFR26): RabbitMQ CPU/GPU job queues
+# with dead-letter queues (FR41), an Axiome OCI `distribution` registry on the
+# S3 API with a bearer-token service (FR44, FR99, FR100), a dev-mode Vault
+# Transit key provider / signing key (FR101, FR111), and one static worker
+# container that self-checks its firewall allowlist (FR42, FR104) before
+# claiming anything. No Kubernetes, ECS, Batch or SQS component (NFR16).
+#
+# Reuses the shared RabbitMQ and MinIO from docker-compose.shared.yml over
+# `axiome-shared-net` — this file adds no new stateful commodity service.
+#
+# Same no-literal-port / no-hardcoded-name convention as docker-compose.yml:
+# every published port and bucket/queue name comes from `.env`
+# (scripts/wt-common.sh `wt_derive_vars`), namespaced by `${WT_SLUG}`.
+services:
+  # --- Registry token service (SI-043 placeholder; FR100) --------------------
+  # Issues short-lived, repository+action-scoped bearer tokens for the Axiome
+  # registry's token auth (FR44, FR99, FR100, EC47). This is a standalone dev/
+  # on-prem seed of the token-issuing surface; the real control-plane service
+  # (SI-043, `axiome-back/apps/control-plane/**`, not yet built) absorbs it
+  # later — tracked as a follow-up, not a parallel permanent service.
+  registry-token:
+    build:
+      context: ./docker/registry-token
+      dockerfile: Dockerfile
+    environment:
+      TOKEN_SERVICE_ISSUER: axiome-registry-token
+      TOKEN_SERVICE_AUDIENCE: axiome-registry
+      TOKEN_SERVICE_TTL_SECONDS: "300"
+      # Dev-mode signing key for the registry's token auth (distinct from the
+      # cosign signing-key port, FR101 §2). Generated once by
+      # scripts/external-exec/gen-dev-signing-cert.sh into a bind-mounted,
+      # gitignored directory; never committed.
+      TOKEN_SERVICE_PRIVATE_KEY_PATH: /certs/token-signing.key
+      # ORG_TOKENS maps a caller's org bearer (what `external_operation:submit`
+      # holders present) to the organisation slug whose `client/<org>/*`
+      # repositories it may push/pull (FR44). Local-dev fixed map; production
+      # wires this check to the control plane's entitlement decision instead.
+      TOKEN_SERVICE_ORG_CALLER_MAP: ${EXT_EXEC_ORG_CALLER_MAP:-dev-org-a-caller:org-a,dev-org-b-caller:org-b}
+      # Pull-only credential presented by registered workers and the vetting
+      # pipeline (FR97, FR100) to pull base images and approved digests.
+      TOKEN_SERVICE_WORKER_CALLER: ${EXT_EXEC_WORKER_CALLER:-dev-worker-caller}
+    ports:
+      - "${EXT_EXEC_TOKEN_PORT:-8090}:8090"
+    volumes:
+      - ./.secrets.external-exec:/certs:ro
+    networks:
+      axiome-shared-net:
+        aliases:
+          - registry-token-${WT_SLUG}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8090/healthz', timeout=2)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # --- Axiome OCI registry (FR99) --------------------------------------------
+  # `distribution` (the reference OCI registry implementation), storage on the
+  # shared MinIO S3 API, bearer-token auth only — no anonymous push/pull
+  # (AC36). One implementation on every target (local / on-prem / AWS /
+  # Scaleway); only the S3 endpoint changes.
+  registry:
+    image: registry:2
+    depends_on:
+      registry-token:
+        condition: service_healthy
+    environment:
+      REGISTRY_STORAGE: s3
+      REGISTRY_STORAGE_S3_REGION: ${S3_REGION:-eu-west-3}
+      REGISTRY_STORAGE_S3_REGIONENDPOINT: ${S3_ENDPOINT:-http://minio:9000}
+      REGISTRY_STORAGE_S3_BUCKET: ${EXT_EXEC_REGISTRY_BUCKET:-axiome-global-axi-2965-registry}
+      REGISTRY_STORAGE_S3_ACCESSKEY: ${S3_ACCESS_KEY:-minioadmin}
+      REGISTRY_STORAGE_S3_SECRETKEY: ${S3_SECRET_KEY:-minioadmin}
+      REGISTRY_STORAGE_S3_SECURE: "false"
+      REGISTRY_STORAGE_S3_FORCEPATHSTYLE: "true"
+      REGISTRY_AUTH: token
+      REGISTRY_AUTH_TOKEN_REALM: http://registry-token-${WT_SLUG}:8090/token
+      REGISTRY_AUTH_TOKEN_SERVICE: axiome-registry
+      REGISTRY_AUTH_TOKEN_ISSUER: axiome-registry-token
+      REGISTRY_AUTH_TOKEN_ROOTCERTBUNDLE: /certs/token-signing.crt
+      REGISTRY_AUTH_TOKEN_AUTOREDIRECT: "false"
+    ports:
+      - "${EXT_EXEC_REGISTRY_PORT:-5500}:5000"
+    volumes:
+      - ./.secrets.external-exec:/certs:ro
+    networks:
+      axiome-shared-net:
+        aliases:
+          - registry-${WT_SLUG}
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:5000/"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # --- RabbitMQ topology (FR41) ----------------------------------------------
+  # One-shot job: declares the durable `ext.jobs.cpu` / `ext.jobs.gpu` queues,
+  # each bound to a dead-letter exchange and queue, on the shared RabbitMQ.
+  # Exits 0 once applied; `restart: "no"` so `docker compose up` doesn't loop
+  # it forever, idempotent on re-run.
+  # NOTE: `rabbitmq` is a service of the SEPARATE `axiome-shared` compose
+  # project (docker-compose.shared.yml), reachable by hostname on
+  # `axiome-shared-net` — compose cannot express `depends_on` across
+  # projects, so the script below retries the management API itself instead.
+  rabbitmq-topology:
+    image: curlimages/curl:8.10.1
+    entrypoint: ["/bin/sh", "/topology/rabbitmq-topology.sh"]
+    environment:
+      RABBITMQ_MGMT_URL: http://rabbitmq:15672
+      RABBITMQ_USER: ${SHARED_RABBITMQ_USER:-axiome}
+      RABBITMQ_PASSWORD: ${SHARED_RABBITMQ_PASSWORD:-axiome_local_dev}
+      RABBITMQ_VHOST: ${MQ_VHOST}
+    volumes:
+      - ./scripts/external-exec:/topology:ro
+    networks:
+      - axiome-shared-net
+    restart: "no"
+
+  # --- Static worker (FR102, FR103, FR107) -----------------------------------
+  # Dev-only: one worker container using the host's Docker socket (allowed only
+  # in this profile, FR109). This seeds the firewall self-check seam (FR104)
+  # the full worker agent (F1/F3) will run every claim through; it is not the
+  # worker agent itself.
+  worker-static:
+    build:
+      context: ${BIOCOMPUTE_SRC:-../axiome-bio-compute}
+      dockerfile: Dockerfile
+    working_dir: /app
+    command: python -m worker.firewall_selfcheck --watch
+    environment:
+      EXT_EXEC_FIREWALL_ALLOWLIST: >-
+        rabbitmq:5672,minio:9000,registry-${WT_SLUG}:5000,
+        registry-token-${WT_SLUG}:8090,biocompute-${WT_SLUG}:8000
+      EXT_EXEC_FIREWALL_SELFCHECK_MODE: ${EXT_EXEC_FIREWALL_SELFCHECK_MODE:-dry-run}
+    volumes:
+      - ${BIOCOMPUTE_SRC:-../axiome-bio-compute}:/app
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      axiome-shared-net:
+        aliases:
+          - worker-static-${WT_SLUG}
+    depends_on:
+      registry:
+        condition: service_healthy
+
+networks:
+  axiome-shared-net:
+    external: true
+    name: axiome-shared-net

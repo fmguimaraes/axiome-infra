@@ -40,3 +40,9 @@ docker-compose.*.override.yml
 # See tests/run-shellcheck.sh.
 tests/vendor/shellcheck/
 __pycache__/
+.pytest_cache/
+
+# AXI-2965: generated dev signing cert for the `external-exec` registry token
+# service (private key never committed) and a local test venv for that service.
+.secrets.external-exec/
+docker/registry-token/.venv/

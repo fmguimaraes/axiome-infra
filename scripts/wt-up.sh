@@ -31,6 +31,11 @@
 #                      doing nothing; prefer --migrate going forward.
 #   --no-seed          DEPRECATED alias for the default (no migration)
 #   --rebuild          force `up --build` to rebuild images
+#   --external-exec    AXI-2965: also start the opt-in `external-exec` profile
+#                      (docker-compose.external-exec.yml) — the registry, its
+#                      token service, the ext.jobs.cpu/gpu RabbitMQ topology
+#                      and a dev worker. OFF by default; every default
+#                      `wt-up.sh` invocation is unchanged without this flag.
 #   -h | --help        this help
 set -euo pipefail
 # shellcheck source=./wt-common.sh
@@ -41,7 +46,7 @@ set -euo pipefail
 # (migrate-gate; FR36) with a verified backup first (FR37) — opt in
 # deliberately with --migrate only when you intend to migrate the one shared
 # DB (it affects every worktree).
-SHARED_ONLY=0; PROVISION_ONLY=0; DO_MIGRATE=0; BUILD_FLAG="--build"
+SHARED_ONLY=0; PROVISION_ONLY=0; DO_MIGRATE=0; BUILD_FLAG="--build"; EXTERNAL_EXEC=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --shared-only)    SHARED_ONLY=1 ;;
@@ -51,11 +56,18 @@ while [ $# -gt 0 ]; do
     --no-seed)        DO_MIGRATE=0 ;;   # deprecated alias, see --no-migrate
     --seed)           DO_MIGRATE=1 ;;   # deprecated alias, see --migrate
     --rebuild)        BUILD_FLAG="--build" ;;
-    -h|--help)        sed -n '2,32p' "$0"; exit 0 ;;
+    --external-exec)  EXTERNAL_EXEC=1 ;;
+    -h|--help)        sed -n '2,38p' "$0"; exit 0 ;;
     *) die "unknown flag: $1 (try --help)" ;;
   esac
   shift
 done
+
+# AXI-2965: opt-in extra compose file for the external-exec profile, appended
+# to the app-stack command only — never touches the default APP_COMPOSE path
+# or any shared file.
+EXT_EXEC_COMPOSE="${INFRA_DIR}/docker-compose.external-exec.yml"
+EXT_EXEC_BUCKET="axiome-global-axi-2965-registry"
 
 need_docker
 ensure_shared_net
@@ -114,6 +126,14 @@ ok "MinIO buckets: ${B_UPLOADS}, ${B_ARTIFACTS}, ${B_SYSTEM} (versioning on arti
 # Mongo DB and the Redis DB index need no creation step — Mongo creates the DB
 # on first write, and Redis DB ${REDIS_DB} always exists (0..15).
 
+# --- 4b. external-exec profile provisioning (opt-in, FR99, FR100) ----------
+if [ "${EXTERNAL_EXEC}" -eq 1 ]; then
+  mc_sh "mc mb --ignore-existing local/${EXT_EXEC_BUCKET}" >/dev/null
+  ok "MinIO bucket for the Axiome registry: ${EXT_EXEC_BUCKET}"
+  "${WT_COMMON_DIR}/external-exec/gen-dev-signing-cert.sh" "${INFRA_DIR}/.secrets.external-exec"
+  ok "Registry token-service dev signing cert ready"
+fi
+
 if [ "${PROVISION_ONLY}" -eq 1 ]; then
   ok "Provision-only: shared stack + isolated resources ready; app services NOT started."
   print_summary
@@ -122,8 +142,19 @@ fi
 
 # --- 5. Bring up the app stack ---------------------------------------------
 log "Building & starting app stack (${PROJECT})…"
-"${COMPOSE_ARGS[@]}" -p "${PROJECT}" --env-file "${ENV_FILE}" -f "${APP_COMPOSE}" up -d ${BUILD_FLAG}
+APP_COMPOSE_FILES=(-f "${APP_COMPOSE}")
+if [ "${EXTERNAL_EXEC}" -eq 1 ]; then
+  APP_COMPOSE_FILES+=(-f "${EXT_EXEC_COMPOSE}")
+fi
+"${COMPOSE_ARGS[@]}" -p "${PROJECT}" --env-file "${ENV_FILE}" "${APP_COMPOSE_FILES[@]}" up -d ${BUILD_FLAG}
 ok "App containers started"
+
+if [ "${EXTERNAL_EXEC}" -eq 1 ]; then
+  log "Waiting for the registry and token service to report healthy…"
+  "${COMPOSE_ARGS[@]}" -p "${PROJECT}" --env-file "${ENV_FILE}" "${APP_COMPOSE_FILES[@]}" \
+    up -d --wait registry registry-token rabbitmq-topology
+  ok "external-exec profile up: registry, registry-token, ext.jobs.cpu/gpu topology, worker-static"
+fi
 
 # --- 6. Migrations (forward-only; FR36/FR37) --------------------------------
 # A failure here is NOT swallowed: it exits this script non-zero and says
