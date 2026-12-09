@@ -70,6 +70,10 @@ services:
       R_EQUIVALENCE_BASE_URL: http://axiome-w5val-frontend:5173
       FRONTEND_URL: http://localhost:5174
       JWT_SECRET: local-dev-jwt-secret-change-in-production
+      # AXI-2960 (FR10, NFR18): dedicated job-token key, distinct from
+      # JWT_SECRET. The biocompute container here is the demo stack's
+      # (BIO_COMPUTE_JOB_JWT_SECRET already wired in docker-compose.demo.yml).
+      JOB_JWT_SECRET: local-dev-job-jwt-secret-change-in-production
       CONTROL_ASSERTION_SIGNING_KEY: local-dev-control-assertion-key-change-me
       # AXI-2833 (R11): service-to-service token for the internal HTTP listeners
       # (user/org/event-service :3002-3004). The gateway SENDS the raw token; the

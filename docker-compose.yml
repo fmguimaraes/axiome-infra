@@ -75,6 +75,9 @@ services:
       # Browser-facing base for links printed in audit reports / emails.
       FRONTEND_URL: http://localhost:${FRONTEND_PORT}
       JWT_SECRET: ${JWT_SECRET:-local-dev-jwt-secret-change-in-production}
+      # AXI-2960 (FR10, NFR18): dedicated job-token key, distinct from
+      # JWT_SECRET — both services refuse to start if it is missing or equal.
+      JOB_JWT_SECRET: ${JOB_JWT_SECRET:-local-dev-job-jwt-secret-change-in-production}
       BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-admin@axiome.local}
       BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-admin}
       BOOTSTRAP_ADMIN_FIRST_NAME: ${BOOTSTRAP_ADMIN_FIRST_NAME:-Local}
@@ -109,6 +112,8 @@ services:
       BIO_COMPUTE_S3_BUCKET: ${BIO_COMPUTE_S3_BUCKET}
       BIO_COMPUTE_DASHBOARD_DB_URL: postgresql://${POSTGRES_USER:-axiome}:${POSTGRES_PASSWORD:-axiome_local_dev}@axiome-localhost:5432/${POSTGRES_DB}
       BIO_COMPUTE_JWT_SECRET: ${JWT_SECRET:-local-dev-jwt-secret-change-in-production}
+      # AXI-2960 (FR10, NFR18): same dedicated job-token key as the backend.
+      BIO_COMPUTE_JOB_JWT_SECRET: ${JOB_JWT_SECRET:-local-dev-job-jwt-secret-change-in-production}
     ports:
       - "${BIOCOMPUTE_PORT}:8000"
     volumes:

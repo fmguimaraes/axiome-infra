@@ -94,6 +94,9 @@ services:
       # Browser-facing base for links printed in audit reports / emails.
       FRONTEND_URL: http://localhost:5173
       JWT_SECRET: local-dev-jwt-secret-change-in-production
+      # AXI-2960 (FR10, NFR18): dedicated job-token key, distinct from
+      # JWT_SECRET — both services refuse to start if it is missing or equal.
+      JOB_JWT_SECRET: local-dev-job-jwt-secret-change-in-production
       # AXI-1829: control-plane's EnvSigningKeyProvider fails closed (throws, refuses to
       # boot) when this is unset — docker-compose.yml (per-worktree stack) already
       # defaults it; this demo compose file never set it at all, so axiome-demo-backend
@@ -143,6 +146,8 @@ services:
       BIO_COMPUTE_S3_BUCKET: axiome-global-axi-1233-artifacts
       BIO_COMPUTE_DASHBOARD_DB_URL: postgresql://axiome:axiome_local_dev@axiome-localhost:5432/axiome
       BIO_COMPUTE_JWT_SECRET: local-dev-jwt-secret-change-in-production
+      # AXI-2960 (FR10, NFR18): same dedicated job-token key as the backend.
+      BIO_COMPUTE_JOB_JWT_SECRET: local-dev-job-jwt-secret-change-in-production
       BIO_COMPUTE_LOG_LEVEL: ${BIO_COMPUTE_LOG_LEVEL:-INFO}
       BIO_COMPUTE_PORT: "8000"
       # Build identity stamped on every run (rule_runs.build_sha). Set at recreate:

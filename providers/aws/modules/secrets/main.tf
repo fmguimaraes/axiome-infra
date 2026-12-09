@@ -11,6 +11,14 @@ resource "random_password" "jwt_secret" {
   special = false
 }
 
+# AXI-2960 (FR10, NFR18): job tokens are signed/verified with their OWN key,
+# distinct from JWT_SECRET — both services refuse to start if it is missing
+# or equal to JWT_SECRET.
+resource "random_password" "job_jwt_secret" {
+  length  = 64
+  special = false
+}
+
 resource "random_password" "rabbitmq" {
   length  = 32
   special = false
@@ -113,6 +121,15 @@ resource "aws_ssm_parameter" "jwt_secret" {
   name  = "${local.prefix}/JWT_SECRET"
   type  = "SecureString"
   value = random_password.jwt_secret.result
+  tags  = var.tags
+}
+
+# AXI-2960 (FR10, NFR18): fetched into /opt/axiome/.env by the same
+# get-parameters-by-path refresh (scripts/refresh-env.sh) as JWT_SECRET.
+resource "aws_ssm_parameter" "job_jwt_secret" {
+  name  = "${local.prefix}/JOB_JWT_SECRET"
+  type  = "SecureString"
+  value = random_password.job_jwt_secret.result
   tags  = var.tags
 }
 

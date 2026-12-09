@@ -191,6 +191,9 @@ services:
       S3_BUCKET_UPLOADS: ${S3_BUCKET_UPLOADS}
       S3_BUCKET_SYSTEM: ${S3_BUCKET_SYSTEM}
       JWT_SECRET: ${JWT_SECRET}
+      # AXI-2960 (FR10, NFR18): dedicated job-token key, from SSM (same prefix
+      # as JWT_SECRET, fetched by scripts/refresh-env.sh).
+      JOB_JWT_SECRET: ${JOB_JWT_SECRET}
       BIO_COMPUTE_URL: http://biocompute:8000
       CALLBACK_BASE_URL: http://organization-service:3004
       # AXI-2081: server-side fetch of the R-equivalence statement index (front
@@ -265,6 +268,8 @@ services:
       BIO_COMPUTE_PORT: "8000"
       BIO_COMPUTE_DASHBOARD_DB_URL: ${DATABASE_URL}
       BIO_COMPUTE_JWT_SECRET: ${JWT_SECRET}
+      # AXI-2960 (FR10, NFR18): same dedicated job-token key as the backend.
+      BIO_COMPUTE_JOB_JWT_SECRET: ${JOB_JWT_SECRET}
       BIO_COMPUTE_S3_BUCKET: ${S3_BUCKET_ARTIFACTS}
       # AXI-2080 (SI-041): the pushed image's content digest, read back by
       # /version and reported on every step-run callback. BUILD_SHA needs
