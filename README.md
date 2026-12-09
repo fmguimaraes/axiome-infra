@@ -115,6 +115,7 @@ Full detail, timings, and the safety rationale: [AWS power runbook](providers/aw
 - [Environments](docs/environments.md) — configuration, promotion flow; **only production is actually provisioned**
 - [Deployment](docs/deployment.md) — CI/CD pipelines, rollback (the "dev-provider (Scaleway)" sections describe a **retired, inactive** flow — see the note at the top of that doc)
 - [Secrets](docs/secrets.md) — management, rotation, local dev
+- [Third-party services](docs/third-party-services.md) — every external service Axiome depends on, where it is used, what data it sees
 - [Providers](docs/providers.md) — which provider is actually deployed, and which are retired/not-yet-deployed
 - [Disaster Recovery](docs/disaster-recovery.md) — backups, restore, RTO/RPO (AWS-current; the Scaleway-specific steps are retired — see its top note)
 - [Runbooks](docs/runbooks.md) — **retired** — the commands in this file target the inactive Scaleway path; use [Platform Lifecycle Operations](docs/platform-lifecycle-operations.md) instead
