@@ -612,3 +612,4 @@ namespace in a test) — only `render`/`check`, both pure/read-only.
 | UT-INFRA-965 | AXI-2965 | `tests/wt-up-external-exec.bats` | `--external-exec` starts the app stack with the extra compose file |
 | UT-INFRA-966 | AXI-2965 | `tests/wt-up-external-exec.bats` | `--external-exec` provisions the registry bucket (FR99) |
 | UT-INFRA-967 | AXI-2965 | `tests/wt-up-external-exec.bats` | `--external-exec` generates the dev signing cert exactly once |
+| UT-INFRA-968 | AXI-2979 | `tests/nftables-allowlist.bats` | `render` drops the Scaleway instance-metadata address `169.254.42.42` (review round 1, FR118) |

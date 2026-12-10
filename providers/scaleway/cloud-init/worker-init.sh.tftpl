@@ -1,0 +1,123 @@
+#!/bin/bash
+# AXI-2979 (Area L, FR116-FR119) — worker-host cloud-init, AWS and Scaleway.
+#
+# This file and providers/scaleway/cloud-init/worker-init.sh.tftpl MUST stay
+# byte-identical (NFR22: one worker artifact, target differences come from
+# configuration only, never a different build/script). The only values that
+# differ between targets are the template variables passed in below.
+#
+# Installs Docker, installs and applies the host-firewall egress allowlist
+# (FR42, NFR3; scripts/external-exec/nftables-allowlist.sh — the SAME script
+# every target uses), then runs the worker package (worker/main.py, pinned
+# by its image digest — NFR22) as a systemd service with the host's Docker
+# socket mounted so it can start client containers with `--network none`
+# (FR49). Client containers never reach this process's env or credentials
+# (NFR2); the worker itself holds no cloud-provider credential beyond what
+# its instance role / instance identity resolves at run time.
+#
+# The worker process itself runs `--network host` (review round 1,
+# AXI-2979): on Docker's default bridge its egress is DOCKER's own FORWARD
+# chain, which bypasses the `axiome_worker_egress` nftables table this
+# script installs (that table hooks `input`/`output` only, the host's own
+# traffic — not `forward`, the bridged-container path). `--network host`
+# puts the worker's sockets directly on the host network namespace, so its
+# egress is actually filtered by that table; it opens no inbound port
+# (FR98 — the worker never listens, only claims/heartbeats outbound).
+#
+# SECURITY FOLLOW-UP (not fixed by this story): WORKER_SECRET,
+# WORKER_AMQP_URL and the registry pull token below are rendered into this
+# cloud-init / user_data script, which is visible to anyone who can read the
+# instance's launch configuration (AWS: DescribeLaunchTemplateVersions;
+# Scaleway: GetServer's user_data). Nothing here LOGS them (the heredocs
+# below write straight to a file, never to stdout, which is the only thing
+# $LOG captures), but they should eventually come from the instance's own
+# role/identity plus a secrets manager read at boot, not from Terraform
+# variables baked into user_data. Tracked in this story's handoff; not
+# fixed here to keep this change to the cited defect class.
+set -euo pipefail
+
+LOG=/var/log/axiome-worker-init.log
+exec > >(tee -a "$LOG") 2>&1
+echo "=== axiome worker cloud-init started at $(date) ==="
+
+export DEBIAN_FRONTEND=noninteractive
+
+# 1. Base OS packages, Docker, nftables
+apt-get update
+apt-get install -y ca-certificates curl gnupg lsb-release nftables
+
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL https://download.docker.com/linux/ubuntu/gpg \
+    | gpg --dearmor -o /etc/apt/keyrings/docker.gpg
+chmod a+r /etc/apt/keyrings/docker.gpg
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] \
+    https://download.docker.com/linux/ubuntu $(lsb_release -cs) stable" \
+    > /etc/apt/sources.list.d/docker.list
+apt-get update
+apt-get install -y docker-ce docker-ce-cli containerd.io
+
+systemctl enable docker
+systemctl enable nftables
+systemctl start docker
+systemctl start nftables
+
+# 2. Host-firewall egress allowlist (FR42, FR104, NFR3) — installed the
+# SAME way on every target; only the destination list is config.
+cat > /usr/local/bin/nftables-allowlist.sh <<'ALLOWLIST_SCRIPT'
+${nftables_allowlist_script}
+ALLOWLIST_SCRIPT
+chmod +x /usr/local/bin/nftables-allowlist.sh
+/usr/local/bin/nftables-allowlist.sh apply ${egress_destinations}
+
+# 3. Registry pull credential (read-only; scoped to this fleet's org repos)
+mkdir -p /etc/axiome
+cat > /etc/axiome/worker.env <<EOF
+BIO_COMPUTE_BASE_URL=${bio_compute_base_url}
+WORKER_ID=${worker_id}
+WORKER_SECRET=${worker_secret}
+WORKER_AMQP_URL=${worker_amqp_url}
+WORKER_POOL=${worker_pool}
+WORKER_HOST_CLASSES=${worker_host_classes}
+WORKER_ENV=${worker_env}
+WORKER_COSIGN_PUBLIC_KEY_PATH=/etc/axiome/cosign-public-key.pem
+EOF
+chmod 600 /etc/axiome/worker.env
+
+cat > /etc/axiome/cosign-public-key.pem <<'COSIGN_KEY'
+${cosign_public_key_pem}
+COSIGN_KEY
+
+echo "${registry_pull_token}" | docker login ${registry_endpoint} --username ${registry_pull_username} --password-stdin
+
+# 4. The worker package (worker/main.py), pinned by digest — the SAME image
+# every target runs (NFR22). Systemd restarts it; the host's Docker socket
+# is mounted so the worker can start client containers (FR49).
+cat > /etc/systemd/system/axiome-worker.service <<EOF
+[Unit]
+Description=Axiome external-execution worker agent
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+EnvironmentFile=/etc/axiome/worker.env
+ExecStartPre=-/usr/bin/docker rm -f axiome-worker
+ExecStart=/usr/bin/docker run --name axiome-worker --rm \\
+    --network host \\
+    --env-file /etc/axiome/worker.env \\
+    -v /var/run/docker.sock:/var/run/docker.sock \\
+    -v /etc/axiome/cosign-public-key.pem:/etc/axiome/cosign-public-key.pem:ro \\
+    -v /var/lib/axiome-worker/jobs:/var/lib/axiome-worker/jobs \\
+    ${worker_image_ref} python -m worker.main
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+mkdir -p /var/lib/axiome-worker/jobs
+systemctl daemon-reload
+systemctl enable axiome-worker
+systemctl start axiome-worker
+
+echo "=== axiome worker cloud-init finished at $(date) ==="

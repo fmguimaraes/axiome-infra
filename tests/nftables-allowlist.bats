@@ -67,3 +67,10 @@ setup() {
   run bash "$SCRIPT" bogus
   assert_failure
 }
+
+# UT-INFRA-968
+@test "UT-INFRA-968: render drops the Scaleway instance-metadata address (AXI-2979 review round 1)" {
+  run bash "$SCRIPT" render "rabbitmq:5672"
+  assert_success
+  assert_output --partial "169.254.42.42/32"
+}

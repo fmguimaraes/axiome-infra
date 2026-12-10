@@ -8,7 +8,8 @@
 #     bio-compute, object storage, the Axiome registry, the configured key
 #     provider, and the DNS resolver needed to reach them by name) plus DNS;
 #   - drops every other outbound connection, INCLUDING link-local
-#     instance-metadata addresses (169.254.169.254/32, fd00:ec2::254/128).
+#     instance-metadata addresses (169.254.169.254/32, fd00:ec2::254/128 on
+#     AWS; 169.254.42.42/32 on Scaleway, AXI-2979 review round 1).
 #
 # This script only ever renders or queries rules; it NEVER touches this
 # machine's real network namespace unless `--apply` is passed explicitly —
@@ -23,6 +24,9 @@ set -euo pipefail
 TABLE="axiome_worker_egress"
 METADATA_V4="169.254.169.254/32"
 METADATA_V6="fd00:ec2::254/128"
+# Scaleway's instance-metadata endpoint (AXI-2979 review round 1) — no
+# documented IPv6 equivalent, so only the v4 address is dropped.
+METADATA_SCALEWAY_V4="169.254.42.42/32"
 
 usage() { sed -n '2,20p' "$0"; exit 1; }
 
@@ -34,6 +38,7 @@ render_ruleset() {
   printf '  chain output {\n    type filter hook output priority 0; policy drop;\n'
   printf '    ct state established,related accept\n    oif "lo" accept\n'
   printf '    ip daddr %s drop\n    ip6 daddr %s drop\n' "${METADATA_V4}" "${METADATA_V6}"
+  printf '    ip daddr %s drop\n' "${METADATA_SCALEWAY_V4}"
   printf '    udp dport 53 accept\n    tcp dport 53 accept\n'
   for dest in "${dests[@]}"; do
     render_destination_rule "${dest}"
